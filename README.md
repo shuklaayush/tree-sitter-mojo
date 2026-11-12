@@ -24,3 +24,12 @@ This fork follows [lsh/tree-sitter-mojo](https://github.com/lsh/tree-sitter-mojo
 and incorporates current-Mojo work from its earlier fork history. The grammar
 originated from
 [tree-sitter-python](https://github.com/tree-sitter/tree-sitter-python).
+
+## Upstream
+
+This fork tracks [lsh/tree-sitter-mojo](https://github.com/lsh/tree-sitter-mojo),
+maintained by Lukas Hermann (Modular), with compatibility fixes validated
+against the current Modular standard library, its tests, benchmarks, examples,
+and docs.
+The current upstream base is `e5905c480b9ebbeb4195032805781a5e535547f7`.
+Generate with the exact CLI in `package.json` and `--abi 15` for Zed.

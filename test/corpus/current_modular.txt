@@ -1,0 +1,198 @@
+==================
+Current Modular constraint messages and equality alternatives
+==================
+
+struct Lease(not Deinitable else "call release()", Movable):
+    pass
+
+struct Values[T: Movable](
+    Deinitable where conforms_to(T, Deinitable) else (
+        "elements must be deinitializable"
+    ),
+    Movable,
+):
+    pass
+
+def positive[n: Int]() -> Int where n > 0 else "n must be positive":
+    return n
+
+comptime Kernel = def[w: Int](Int) thin -> Int where w > 0 else (
+    "w must be positive"
+)
+
+def classify(value: Int) -> Int:
+    match value:
+        case == 1 | == 2:
+            return 1
+        case _:
+            return 0
+
+var count = 1__000
+
+---
+
+(module
+  (class_definition
+    (identifier)
+    (argument_list
+      (not_operator
+        (identifier))
+      (constraint_message
+        (string
+          (string_start)
+          (string_content)
+          (string_end)))
+      (identifier))
+    (block
+      (pass_statement)))
+  (class_definition
+    (identifier)
+    (type_parameter
+      (constrained_parameter
+        (identifier)
+        (type
+          (identifier))))
+    (argument_list
+      (identifier)
+      (where_clause
+        (call
+          (identifier)
+          (argument_list
+            (identifier)
+            (identifier)))
+        (constraint_message
+          (parenthesized_expression
+            (string
+              (string_start)
+              (string_content)
+              (string_end)))))
+      (identifier))
+    (block
+      (pass_statement)))
+  (function_definition
+    (identifier)
+    (type_parameter
+      (constrained_parameter
+        (identifier)
+        (type
+          (identifier))))
+    (parameters)
+    (type
+      (identifier))
+    (where_clause
+      (comparison_operator
+        (identifier)
+        (integer))
+      (constraint_message
+        (string
+          (string_start)
+          (string_content)
+          (string_end))))
+    (block
+      (return_statement
+        (identifier))))
+  (assignment
+    (identifier)
+    (function_type
+      (type_parameter
+        (constrained_parameter
+          (identifier)
+          (type
+            (identifier))))
+      (type
+        (identifier))
+      (type
+        (identifier))
+      (where_clause
+        (comparison_operator
+          (identifier)
+          (integer))
+        (constraint_message
+          (parenthesized_expression
+            (string
+              (string_start)
+              (string_content)
+              (string_end)))))))
+  (function_definition
+    (identifier)
+    (parameters
+      (typed_parameter
+        (identifier)
+        (type
+          (identifier))))
+    (type
+      (identifier))
+    (block
+      (match_statement
+        (identifier)
+        (block
+          (case_clause
+            (equality_pattern
+              (integer)
+              (equality_alternative_operator)
+              (integer))
+            (block
+              (return_statement
+                (integer))))
+          (case_clause
+            (case_pattern)
+            (block
+              (return_statement
+                (integer))))))))
+  (assignment
+    (identifier)
+    (integer)))
+
+==================
+Current Modular async spellings
+==================
+
+__async def add(lhs: Int, rhs: Int) -> Int:
+    return lhs + rhs
+
+__async def wrapper() -> Int:
+    return __await add(1, 2)
+
+comptime Callback = __async def(Int) -> Int
+
+---
+
+(module
+  (function_definition
+    (identifier)
+    (parameters
+      (typed_parameter
+        (identifier)
+        (type
+          (identifier)))
+      (typed_parameter
+        (identifier)
+        (type
+          (identifier))))
+    (type
+      (identifier))
+    (block
+      (return_statement
+        (binary_operator
+          (identifier)
+          (identifier)))))
+  (function_definition
+    (identifier)
+    (parameters)
+    (type
+      (identifier))
+    (block
+      (return_statement
+        (await
+          (call
+            (identifier)
+            (argument_list
+              (integer)
+              (integer)))))))
+  (assignment
+    (identifier)
+    (function_type
+      (type
+        (identifier))
+      (type
+        (identifier)))))

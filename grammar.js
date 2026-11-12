@@ -1,9 +1,12 @@
 /**
  * @file Mojo grammar for tree-sitter
- * @author Max Brunsfeld <maxbrunsfeld@gmail.com>
+ * @author Lukas Hermann <1734032+lsh@users.noreply.github.com>
  * @license MIT
- * @see {@link https://docs.python.org/2/reference/grammar.html|Python 2 grammar}
- * @see {@link https://docs.python.org/3/reference/grammar.html|Python 3 grammar}
+ * @see {@link https://docs.modular.com/mojo/manual/|Mojo manual}
+ *
+ * Based on the tree-sitter-python grammar:
+ * @author Max Brunsfeld <maxbrunsfeld@gmail.com>
+ * @see {@link https://github.com/tree-sitter/tree-sitter-python}
  */
 
 /// <reference types="tree-sitter-cli/dsl" />
@@ -36,8 +39,15 @@ const PREC = {
 const SEMICOLON = ';';
 const SELF = 'self';
 
-const PYTHON_KEYWORDS = [
-  // https://docs.python.org/3/reference/lexical_analysis.html#keywords
+// Hard keywords, mirroring the reference compiler's TokenKinds.def. `fn`
+// was removed from the language and is NOT a keyword: it is an ordinary
+// identifier here (`var fn = 2` parses cleanly). The magic reflection
+// words (`origin_of`, `type_of`, `conforms_to`, `__functions_in_module`, ...)
+// are keywords in the compiler but are deliberately NOT reserved here: they
+// behave like ordinary call targets, and reserving them would break parsing
+// of perfectly valid code for no structural gain.
+const HARD_KEYWORDS = [
+  // Python-inherited keywords still present in Mojo.
   'False', 'await', 'else', 'import', 'pass',
   'None', 'break', 'except', 'in', 'raise',
   'True', 'class', 'finally', 'is', 'return',
@@ -45,22 +55,28 @@ const PYTHON_KEYWORDS = [
   'as', 'def', 'from', 'nonlocal', 'while',
   'assert', 'del', 'global', 'not', 'with',
   'async', 'elif', 'if', 'or', 'yield',
+  // Mojo-specific keywords.
+  'Self', 'alias', 'case', 'comptime', 'match', 'ref', 'struct',
+  'trait', 'var',
+  '__comptime_assert', '__enum', '__extension', '__generator_type',
+  '__match', '__mlir_region', '__async', '__await',
 ];
 
-// Mojo-specific keywords. The argument-convention soft keywords `mut`/`out`
-// are reserved globally, but specific rules (type_parameter, keyword_argument,
-// subscript) explicitly re-admit them as identifiers where they appear as
-// ordinary names, e.g. `mut: Bool` or `Origin[mut=mut]`. `read` is deliberately
-// not reserved: it is still keyword-extracted from `argument_convention`, so
-// `read x` conventions parse, but it remains usable as an ordinary identifier
-// (e.g. a method `def read(self)` or `UInt(read)`) without reserving it.
-const MOJO_KEYWORDS = [
-  'var', 'comptime', 'ref', 'deinit', 'unified', 'where',
-  'mut', 'out',
-  // Reserve effect words so they cannot be consumed as an identifier-bearing
-  // type between a callable's parameter list and return arrow.
-  'capturing', 'escaping', 'thin',
+// Contextual (soft) keywords: the argument-convention words (`imm`, `mut`,
+// `out`, `var` is hard, `deinit`, `read` is deprecated), the function-effect
+// words (`raises`, `capturing`, `thin`, `abi`), and `where`. None of these are
+// reserved: they remain valid ordinary identifiers (`var mut = 5` is legal),
+// which is why the grammar below admits them via `alias(...)` in the few
+// positions where the compiler reads them as keywords.
+const SOFT_KEYWORDS = [
+  'abi', 'capturing', 'deinit', 'imm', 'mut', 'out', 'raises', 'read',
+  'thin', 'where',
 ];
+
+// The convention words that may appear as parameter names in `[...]`
+// parameter lists, as bare parameter arguments (`unsafe_mut_cast[mut]`), or
+// as parameter default values (`mut=mut`).
+const SOFT_CONVENTIONS = ['mut', 'out', 'imm', 'read', 'deinit'];
 
 module.exports = grammar({
   name: 'mojo',
@@ -73,38 +89,70 @@ module.exports = grammar({
 
   conflicts: ($) => [
     [$.parameter_list, $.subscript],
+    // `x[mut, mut]` — a subscript list of bare convention words vs a
+    // subscript with a repeat boundary.
+    [$.subscript, $.primary_expression],
     [$.primary_expression, $.pattern],
     [$.primary_expression, $.list_splat_pattern],
+    // `(*a)` reads as a tuple of one splat or a parenthesized splat
+    // expression; the tuple reading wins (matching Python's grammar).
+    [$.primary_expression, $._collection_elements],
+    // `*x as y` in an `as_pattern` vs a starred `as_pattern` operand.
+    [$.list_splat, $.as_pattern],
+    // `for mut in mut:` — a convention on the loop variable vs an identifier
+    // loop variable named `mut` (the convention reading wins via dynamic
+    // precedence in the for_statement rule).
+    [$.argument_convention, $.primary_expression],
+    // `f(*a)` — a call with a splat argument, or a call on a parenthesized
+    // splat expression (the argument-list reading wins via precedence below).
+    [$.argument_list, $.primary_expression],
+    // `f[*a](b)` — a parametric instantiation with splats vs a subscript.
+    [$.parameter_list, $.primary_expression],
+    // A superclass list containing a splat vs a splat expression.
+    [$.superclass_list, $.primary_expression],
+    // `__extension X(` — the conformance list vs a call on the extended name.
+    [$.extension_definition, $.primary_expression],
+    // `for var x in ...` — the loop convention vs a `binding_pattern` loop
+    // variable (the convention reading wins via dynamic precedence).
+    [$.binding_pattern, $.argument_convention],
+    // `var a, b = ...` — the leading `var` scopes the whole pattern list, not
+    // just its first element.
+    [$.binding_pattern, $.pattern_list],
+    // `var x: Int = 1` — the leading `var` belongs to the assignment, not to
+    // a `binding_pattern` target.
+    [$.binding_pattern, $.assignment],
+    // `for ref [a, b] in ...` — a `ref[origin]` convention vs a `ref` binding
+    // of a list pattern.
+    [$._ref_convention, $._collection_elements],
     [$.tuple, $.tuple_pattern],
     [$.list, $.list_pattern],
     [$.with_item, $._collection_elements],
     [$.named_expression, $.as_pattern],
-    [$.print_statement, $.primary_expression],
-    [$.type_alias_statement, $.primary_expression],
-    [$.match_statement, $.primary_expression],
     [$.transfer_expression, $.binary_operator],
     [$.transfer_expression, $.binary_operator, $.unary_operator],
     [$.transfer_expression, $.binary_operator, $.await],
     [$.type_parameter, $.list],
-    [$.primary_expression, $.generic_type],
-    [$.type_alias_statement, $.primary_expression, $.generic_type],
-    [$.list_splat_pattern, $.primary_expression, $.generic_type],
-    [$.argument_convention, $.variable_declaration],
-    [$.pattern, $.convention_pattern],
-    [$.parameter, $.pattern],
-    [$.generator_type, $.member_type],
-    [$.generator_type, $.constrained_type],
-    [$.generator_type, $.union_type],
-    [$.type, $.function_return_type_body],
+    // `__generator_type[Int] Int` — the brackets are the parameter clause, not
+    // a list literal standing as the body type.
+    [$.type, $._collection_elements],
+    // `lambda [mut, ...]` — a soft-keyword parameter name in a type parameter
+    // list vs the identifier reading of the same word.
+    [$.type_parameter, $.primary_expression],
+    // `mut=mut` in a type parameter default — the default may be the bare
+    // convention word (an origin parameter reference) or an identifier.
+    [$._type_parameter_default, $.primary_expression],
+    [$.parameterized_alias_statement, $.primary_expression],
     [$._collection_elements, $.struct_literal],
-    [$._raises_type, $.type],
-    // A backtick (string) binding name may begin an assignment or, bare, be an
-    // expression statement, e.g. ``` `6bit` = x ``` vs ``` `6bit` ```.
-    [$.primary_expression, $.assignment],
-    // `A & B` may be a `binary_operator` (expressions) or an `intersection_type`
-    // (e.g. when an operand is a `function_type`).
-    [$.primary_expression, $._intersection_operand],
-    [$.list_splat_pattern, $.primary_expression, $._intersection_operand],
+    // `with x as a, b:` — the alias may be a pattern list of several names.
+    [$.with_item, $.pattern_list],
+    // A call result may be an assignment target (`node[].right() = x`), so it
+    // also reads as an expression in `with x as f():`.
+    [$.with_item, $.primary_expression],
+    // The repeat boundary of `pattern_list`, e.g. `with x as a, b:`.
+    [$.pattern_list],
+    // `raises E[X]` is a generic type, not an identifier plus an origin set
+    // (the generic reading wins via dynamic precedence).
+    [$._raises_type, $.primary_expression],
   ],
 
   supertypes: ($) => [
@@ -139,13 +187,6 @@ module.exports = grammar({
     ')',
     '}',
     'except',
-
-    // MLIR backtick-fragment interior tokens (see scanner.c). The interior of a
-    // backtick MLIR fragment is tokenized into pieces so it highlights as MLIR.
-    $._mlir_backtick,
-    $._mlir_ident,
-    $._mlir_number,
-    $.mlir_punctuation,
   ],
 
   inline: ($) => [
@@ -154,11 +195,16 @@ module.exports = grammar({
     $._suite,
     $._expressions,
     $._left_hand_side,
-    $.keyword_identifier,
   ],
 
   reserved: {
-    global: _ => [...PYTHON_KEYWORDS, ...MOJO_KEYWORDS],
+    // Globally reserved words, as in the compiler's lexer: none of these may
+    // ever read as an identifier (`var match = 2` is a parse error, matching
+    // the compiler's "expected name for 'var' declaration"). Note that
+    // keyword tokens are still explicitly accepted as attribute names after
+    // a dot (`x.def`), mirroring the compiler's member-name parser. Soft
+    // keywords are not reserved: they stay usable as ordinary identifiers.
+    global: _ => HARD_KEYWORDS,
   },
 
   word: ($) => $.identifier,
@@ -166,7 +212,18 @@ module.exports = grammar({
   rules: {
     module: ($) => repeat($._statement),
 
-    _statement: ($) => choice($._simple_statements, $._compound_statement),
+    // Tokens for reserved words no other rule mentions: the removed Python
+    // statements (`del`, `global`, `nonlocal`). The `reserved` set requires
+    // every reserved word to exist as a token in a reachable rule, but these
+    // words must never actually parse: the NUL byte cannot occur in source
+    // text, so any occurrence of one of them is guaranteed to produce a
+    // parse error, matching the compiler's rejection. (`fn` is NOT reserved:
+    // it was removed from the language and now reads as an ordinary
+    // identifier.)
+    _removed_keyword: (_) => seq(choice('del', 'global', 'nonlocal'), '\0'),
+
+    _statement: ($) =>
+      choice($._simple_statements, $._compound_statement, $._removed_keyword),
 
     // Simple statements
 
@@ -179,45 +236,40 @@ module.exports = grammar({
 
     _simple_statement: ($) =>
       choice(
-        $.future_import_statement,
         $.import_statement,
         $.import_from_statement,
-        $.print_statement,
         $.assert_statement,
         $.comptime_assert_statement,
         $.expression_statement,
-        $.variable_declaration,
         $.return_statement,
-        $.delete_statement,
         $.raise_statement,
         $.pass_statement,
         $.break_statement,
         $.continue_statement,
-        $.global_statement,
-        $.nonlocal_statement,
-        $.exec_statement,
         $.type_alias_statement,
-        $.comptime_declaration,
+        $.parameterized_alias_statement,
       ),
 
     import_statement: ($) => seq('import', $._import_list),
 
     import_prefix: (_) => repeat1('.'),
 
-    relative_import: ($) => seq($.import_prefix, optional($.dotted_name)),
+    relative_import: ($) =>
+      seq($.import_prefix, optional(alias($.module_path, $.dotted_name))),
 
-    future_import_statement: ($) =>
-      seq(
-        'from',
-        '__future__',
-        'import',
-        choice($._import_list, seq('(', $._import_list, ')')),
-      ),
+    // A module path. Unlike a `dotted_name` — which also spells out match-case
+    // patterns, where a bare string is a literal pattern — a component here may
+    // be a backtick-quoted raw identifier (lexed as a string), e.g.
+    // ``from `renamed-package`.module import identity``.
+    module_path: ($) => prec(1, sep1(choice($.identifier, $.string), '.')),
 
     import_from_statement: ($) =>
       seq(
         'from',
-        field('module_name', choice($.relative_import, $.dotted_name)),
+        field('module_name', choice(
+          $.relative_import,
+          alias($.module_path, $.dotted_name),
+        )),
         'import',
         choice(
           $.wildcard_import,
@@ -242,32 +294,6 @@ module.exports = grammar({
 
     wildcard_import: (_) => '*',
 
-    print_statement: ($) =>
-      choice(
-        prec(
-          1,
-          seq(
-            'print',
-            $.chevron,
-            repeat(seq(',', field('argument', $.expression))),
-            optional(','),
-          ),
-        ),
-        prec(
-          -3,
-          prec.dynamic(
-            -1,
-            seq(
-              'print',
-              commaSep1(field('argument', $.expression)),
-              optional(','),
-            ),
-          ),
-        ),
-      ),
-
-    chevron: ($) => seq('>>', $.expression),
-
     assert_statement: ($) =>
       seq(optional('comptime'), 'assert', commaSep1($.expression)),
 
@@ -287,16 +313,15 @@ module.exports = grammar({
 
     named_expression: ($) =>
       seq(
-        field('name', $._named_expression_lhs),
+        // The target is a storable address, so a member, an index or a tuple
+        // of them is allowed too, e.g. `print(field.value := 1, f())`,
+        // `print(reference[0] := 1, f())` and `print((a, b) := (1, 2), f())`.
+        field('name', choice($.identifier, $.attribute, $.subscript, $.tuple)),
         ':=',
         field('value', $.expression),
       ),
 
-    _named_expression_lhs: ($) => choice($.identifier, $.keyword_identifier),
-
     return_statement: ($) => seq('return', optional($._expressions)),
-
-    delete_statement: ($) => seq('del', $._expressions),
 
     _expressions: ($) => choice($.expression, $.expression_list),
 
@@ -327,14 +352,70 @@ module.exports = grammar({
       $.comptime_statement,
       $.mlir_region,
       $.extension_definition,
+      $.enum_definition,
     ),
+
+    // An enum declaration, e.g.
+    //   __enum Color:
+    //       case red
+    //       case rgb(Int, Int, Int)
+    // The header takes what a struct's does (parameters, conformances, a
+    // `where` clause); the body holds `case` declarations alongside ordinary
+    // struct members (methods, comptime aliases, doc strings).
+    enum_definition: ($) =>
+      seq(
+        '__enum',
+        field('name', $.identifier),
+        field('type_parameters', optional($.type_parameter)),
+        field(
+          'superclasses',
+          optional(alias($.superclass_list, $.argument_list)),
+        ),
+        repeat($.where_clause),
+        ':',
+        field('body', $._enum_suite),
+      ),
+
+    _enum_suite: ($) =>
+      choice(
+        // A one-line enum: `__enum OneLine: case only`.
+        alias($._enum_case_statements, $.block),
+        seq($._indent, alias($._enum_block, $.block)),
+        alias($._newline, $.block),
+      ),
+
+    _enum_block: ($) =>
+      seq(repeat(choice($._enum_case_statements, $._statement)), $._dedent),
+
+    // Several cases may share a line: `case a; case b(Int)`.
+    _enum_case_statements: ($) =>
+      seq(sep1($.enum_case, SEMICOLON), optional(SEMICOLON), $._newline),
+
+    // An enum case declaration: `case name` or `case name(T, U)`. The payload
+    // types are positional; the compiler rejects labeled payloads.
+    enum_case: ($) =>
+      seq(
+        'case',
+        field('name', choice($.identifier, $.string)),
+        optional(field('payload', $.enum_case_payload)),
+      ),
+
+    enum_case_payload: ($) =>
+      seq('(', commaSep1(field('type', $.type)), optional(','), ')'),
 
     // An extension declaration, e.g. `__extension List:` or
     // `__extension List[T]:`.
     extension_definition: ($) =>
       seq(
         '__extension',
-        field('name', choice($.identifier, $.generic_type)),
+        field('name', choice($.identifier, $.subscript)),
+        // The traits the extension conforms the type to, e.g.
+        //   __extension MyStruct(Convertible):
+        field(
+          'superclasses',
+          optional(alias($.superclass_list, $.argument_list)),
+        ),
+        repeat($.where_clause),
         ':',
         field('body', $._suite),
       ),
@@ -352,21 +433,153 @@ module.exports = grammar({
       ),
 
     // A compile-time control-flow statement, e.g. `comptime if ...:` or
-    // `comptime for ... in ...:`.
+    // `comptime for ... in ...:`. (`comptime assert` is parsed by
+    // assert_statement above.)
     comptime_statement: ($) => seq(
       'comptime',
-      choice($.if_statement, $.for_statement, $.while_statement),
+      choice($.if_statement, $.for_statement, $.match_statement),
     ),
 
+    if_statement: ($) =>
+      seq(
+        'if',
+        field('condition', choice($.expression, $.case_condition)),
+        ':',
+        field('consequence', $._suite),
+        repeat(field('alternative', $.elif_clause)),
+        optional(field('alternative', $.else_clause)),
+      ),
+
+    elif_clause: ($) =>
+      seq(
+        'elif',
+        field('condition', choice($.expression, $.case_condition)),
+        ':',
+        field('consequence', $._suite),
+      ),
+
+    else_clause: ($) => seq('else', ':', field('body', $._suite)),
+
+    // A pattern-matching conditional, e.g. `if case .Some(x) = value:` or
+    // `while case (0, n) = pair:`. The pattern is matched against the value
+    // on the right of the `=`, binding names for the body.
+    case_condition: ($) =>
+      seq(
+        'case',
+        field('pattern', choice($.case_pattern, $.equality_pattern)),
+        '=',
+        field('value', $.expression),
+      ),
+
+    // The match statement. `__match` was the experimental spelling; the
+    // compiler still accepts it but warns that it is deprecated in favor of
+    // `match`. The `case` clauses may be indented under the `match` line or
+    // sit at the same indentation as it.
+    match_statement: ($) =>
+      seq(
+        choice('match', '__match'),
+        commaSep1(field('subject', $.expression)),
+        optional(','),
+        ':',
+        field('body', alias($._match_block, $.block)),
+      ),
+
+    _match_block: ($) =>
+      choice(
+        seq($._indent, repeat(field('alternative', $.case_clause)), $._dedent),
+        // Right associativity keeps a following `case` attached to this
+        // match rather than, inside an enum body, reading it as a case
+        // declaration.
+        prec.right(seq($._newline, repeat(field('alternative', $.case_clause)))),
+      ),
+
+    case_clause: ($) =>
+      seq(
+        'case',
+        commaSep1(choice($.case_pattern, $.equality_pattern)),
+        optional(','),
+        optional(field('guard', $.if_clause)),
+        ':',
+        field('consequence', $._suite),
+      ),
+
+    for_statement: ($) =>
+      seq(
+        'for',
+        // The loop variable may carry a convention, e.g. `for var arg in ...`
+        // or `for ref item in ...`. Dynamic precedence favors the convention
+        // reading of `for mut in mut:` over the identifier reading.
+        optional(prec.dynamic(1, $.argument_convention)),
+        field('left', $._left_hand_side),
+        'in',
+        field('right', $._expressions),
+        ':',
+        field('body', $._suite),
+        field('alternative', optional($.else_clause)),
+      ),
+
+    while_statement: ($) =>
+      seq(
+        'while',
+        field('condition', choice($.expression, $.case_condition)),
+        ':',
+        field('body', $._suite),
+        optional(field('alternative', $.else_clause)),
+      ),
+
+    try_statement: ($) =>
+      seq(
+        'try',
+        ':',
+        field('body', $._suite),
+        repeat($.except_clause),
+        optional($.else_clause),
+        optional($.finally_clause),
+      ),
+
+    except_clause: ($) =>
+      seq(
+        'except',
+        optional(
+          seq($.expression, optional(seq(choice('as', ','), $.expression))),
+        ),
+        ':',
+        $._suite,
+      ),
+
+    finally_clause: ($) => seq('finally', ':', $._suite),
+
+    with_statement: ($) =>
+      seq(
+        'with',
+        $.with_clause,
+        ':',
+        field('body', $._suite),
+      ),
+
+    with_clause: ($) =>
+      choice(
+        seq(commaSep1($.with_item), optional(',')),
+        seq('(', commaSep1($.with_item), optional(','), ')'),
+      ),
+
+    with_item: ($) => prec.dynamic(1, seq(
+      field('value', $.expression),
+      optional(seq('as', field('alias', $._left_hand_side))),
+    )),
+
     function_definition: ($) => seq(
-      optional('async'),
-      choice('def', 'fn'),
-      field('name', $.identifier),
+      optional(choice('async', '__async')),
+      'def',
+      // A backtick-quoted raw identifier (lexed as a string) may name a
+      // definition, e.g. ``def `import`():``.
+      field('name', choice($.identifier, $.string)),
       field('type_parameters', optional($.type_parameter)),
       field('parameters', $.parameters),
-      optional($.unified_clause),
       optional($._function_effects),
-      optional($.result_convention),
+      // A nested def may declare a capture list, e.g.
+      //   def body(i: Int) {mut count}: ...
+      optional($.capture_list),
       optional(
         seq(
           '->',
@@ -379,51 +592,74 @@ module.exports = grammar({
       field('body', $._suite),
     ),
 
-    // A brace-delimited capture/result convention preceding the return type,
-    // e.g. `def f(...) {read} -> T:`. Each convention may bind a name, as in
-    // `def f() {read x, mut y}:`.
-    result_convention: ($) =>
-      seq(
-        '{',
-        optional(seq(
-          commaSep1(choice(
-            seq($.identifier, optional('^')),
-            seq($.argument_convention, optional($.identifier), optional('^')),
-          )),
-          optional(','),
-        )),
-        '}',
-      ),
-
-    // A function's effect qualifiers, e.g. `raises`, `capturing`, `thin`, or
-    // combinations like `raises capturing`. `raises` may carry an optional
-    // error type, bound greedily so a following `->`/`:`/`|`/`.` is treated as
-    // part of the type when present.
+    // A function's effect qualifiers, in any order and combination:
+    //   raises [ErrorType]  — may carry a thrown type
+    //   capturing           — legacy parametric closure marker
+    //   thin                — function-pointer types (types only, but
+    //                         tolerated everywhere for error recovery)
+    //   abi("C") / abi("Mojo")
+    // `raises` may carry an optional thrown type, bound greedily so a
+    // following `->`/`:`/`|`/`.` is treated as part of the type when present.
     _function_effects: ($) => repeat1(choice(
-      // A typed `raises` carries an optional error type. The error type is an
-      // expression-level type (parametric `Errors[X]`, unioned `A | B`, dotted
-      // `mod.Err`) but never a bare `constrained_type`, whose `:` would
-      // otherwise swallow the function body colon in `def f() raises HALError:`.
       seq('raises', optional(field('raises_type', alias($._raises_type, $.type)))),
-      // `capturing`/`escaping` may carry an origin list, e.g. `capturing[_]`.
-      seq(choice('capturing', 'escaping'), optional($.capture_list)),
+      'capturing',
       'thin',
-      // An ABI qualifier, e.g. `abi("C")`.
+      // Experimental marker on function types, e.g.
+      //   struct Foo[T: Writable](def(x: T) __param_trait__):
+      '__param_trait__',
       $.abi_specifier,
     )),
 
     abi_specifier: ($) => seq('abi', '(', $.string, ')'),
 
+    // The thrown type after `raises` is a primary-level expression (a dotted
+    // name, a parametric type like `Errors[X]`, or a parenthesized union) —
+    // never a bare `constrained_type`, whose `:` would otherwise swallow the
+    // function body colon in `def f() raises HALError:`. Member access is
+    // spelled out directly (rather than as a general attribute chain) so the
+    // full expression grammar stays out of the effect clause.
     _raises_type: ($) => choice(
-      prec(1, $.expression),
-      $.generic_type,
-      $.union_type,
-      $.member_type,
+      prec(1, $.identifier),
+      // Dynamic precedence so `raises E[X]` reads as a parametric type rather
+      // than a bare identifier followed by an origin set (see the declared
+      // `_raises_type`/`subscript` conflict).
+      prec.dynamic(1, $.subscript),
+      $.self_type,
+      $.parenthesized_expression,
+      prec(1, seq(
+        choice($.identifier, $.self_type),
+        repeat1(seq('.', $.identifier)),
+      )),
     ),
 
-    // The origin list is bound tighter than a trailing subscript so that the
-    // `[_]` in `def() capturing[_] -> None` is part of the effect.
+    // A unified-closure capture list, e.g. `{mut count}`, `{imm}`,
+    // `{var x, imm}`, `{var^ moved}` or `{}`. Only nested defs, lambdas and
+    // legacy `capturing` closures may carry one. A bare convention (with no
+    // name) sets the default for all unlisted captures.
     capture_list: ($) =>
+      seq(
+        '{',
+        optional(seq(
+          commaSep1(choice($.named_capture, $.default_capture)),
+          optional(','),
+        )),
+        '}',
+      ),
+
+    named_capture: ($) =>
+      seq(
+        optional(choice('mut', 'imm', 'read', 'ref', 'var')),
+        field('name', $.identifier),
+        // `var x^` moves the captured value into the closure.
+        optional('^'),
+      ),
+
+    default_capture: ($) =>
+      choice('mut', 'imm', 'read', 'ref', seq('var', optional('^'))),
+
+    // The bracketed origin set of a function type, e.g. the `[_]` in
+    // `def() capturing[_] -> None`.
+    origin_set: ($) =>
       prec(PREC.call + 1,
         seq('[', commaSep1(choice($.expression, $.wildcard_origin)), optional(','), ']')),
 
@@ -435,19 +671,9 @@ module.exports = grammar({
       ')',
     ),
 
-    // Retain the legacy unparenthesized form accepted by the upstream grammar
-    // without letting tuple/keyword-only parameter patterns compete with
-    // current Mojo's parenthesized lambda signature and capture list.
-    lambda_parameters: ($) => seq(
-      commaSep1(choice(
-        $.identifier,
-        $.default_parameter,
-        $.list_splat_pattern,
-        $.dictionary_splat_pattern,
-      )),
-      optional(','),
-    ),
-
+    // A starred expression in an argument/collection position, e.g. `f(*a)`,
+    // `[*a.b]`. The star may prefix any expression; pattern contexts use
+    // `list_splat_pattern` instead.
     list_splat: ($) => seq(
       '*',
       $.expression,
@@ -458,45 +684,33 @@ module.exports = grammar({
       $.expression,
     ),
 
-    global_statement: ($) => seq(
-      'global',
-      commaSep1($.identifier),
-    ),
-
-    nonlocal_statement: ($) => seq(
-      'nonlocal',
-      commaSep1($.identifier),
-    ),
-
-    exec_statement: ($) => seq(
-      'exec',
-      field('code', choice($.string, $.identifier)),
-      optional(
-        seq(
-          'in',
-          commaSep1($.expression),
-        ),
-      ),
-    ),
-
     type_alias_statement: ($) => prec.dynamic(1, seq(
-      'type',
-      field('left', $.type),
+      'alias',
+      field('name', $.identifier),
+      optional(seq(':', field('type', $.type))),
       '=',
-      field('right', $.type),
+      field('value', $._right_hand_side),
     )),
 
-    // A compile-time declaration. Current Mojo permits the parameter clause,
-    // type bound, where clause, and value independently.
-    comptime_declaration: ($) => prec.right(seq(
+    // A parameterized compile-time constant, e.g.
+    //   comptime Ptr[mut: Bool, //, origin: Origin[mut=mut] = Default] = Value
+    parameterized_alias_statement: ($) => prec.dynamic(1, seq(
       'comptime',
       field('name', $.identifier),
-      field('type_parameters', optional($.type_parameter)),
+      field('type_parameters', $.type_parameter),
+      // An optional trait/type bound on the alias, e.g.
+      //   comptime It[...]: Iterator = Self
       optional(seq(':', field('type', $.type))),
-      optional($.where_clause),
+      // Trailing constraints, e.g.
+      //   comptime P[a: T] where conforms_to(T, Equatable) = rebind[...](a)
+      repeat($.where_clause),
+      // A trait may declare an associated alias with no value, e.g.
+      //   comptime IteratorType[origin: Origin[...]]: Iterator
       optional(seq('=', field('value', $._right_hand_side))),
     )),
 
+    // A struct definition. (`class` is accepted for error recovery; the
+    // compiler parses it but diagnoses "classes are not supported yet".)
     class_definition: ($) => seq(
       choice('class', 'struct'),
       field('name', $.identifier),
@@ -505,13 +719,14 @@ module.exports = grammar({
         'superclasses',
         optional(alias($.superclass_list, $.argument_list)),
       ),
-      optional($.where_clause),
+      repeat($.where_clause),
       ':',
       field('body', $._suite),
     ),
 
     // A struct conformance list, like an argument list except each entry may
-    // carry `where` constraints, e.g. `Copyable where conforms_to(T, Copyable)`.
+    // carry trailing `where` constraints, e.g.
+    //   struct Tuple[*Ts: Movable](Copyable where AllCopyable[*Ts], Defaultable):
     superclass_list: ($) =>
       seq(
         '(',
@@ -524,8 +739,12 @@ module.exports = grammar({
                 $.dictionary_splat,
                 alias($.parenthesized_list_splat, $.parenthesized_expression),
                 $.keyword_argument,
+                // A callable-type conformance, e.g. the last entry in
+                //   ](ImplicitlyCopyable, RegisterPassable, def() -> None):
+                $.function_type,
               ),
               repeat($.where_clause),
+              optional($.constraint_message),
             ),
           ),
         ),
@@ -542,17 +761,30 @@ module.exports = grammar({
           $.infer_separator,
           $.keyword_separator,
           $.positional_separator,
-          // Argument-convention soft keywords (`mut`, `out`) used as parameter
-          // names or arguments, e.g. `mut: Bool`, `mut=mut`, or a bare `mut`.
+          // Variadic parameters, e.g. `*Ts: AnyType` or `*Ts`.
           seq(
-            alias(choice('mut', 'out'), $.identifier),
+            '*',
+            alias(choice(...SOFT_CONVENTIONS), $.identifier),
             optional(seq(':', field('type', $.type))),
             optional(seq('=', field('default', $._type_parameter_default))),
           ),
+          // Argument-convention soft keywords (`mut`, `out`, ...) used as
+          // parameter names, e.g. `mut: Bool` or `mut=mut`.
+          seq(
+            alias(choice(...SOFT_CONVENTIONS), $.identifier),
+            optional(seq(':', field('type', $.type))),
+            optional(seq('=', field('default', $._type_parameter_default))),
+          ),
+          // A named parameter with a constraint, e.g. the `T: AnyType` in
+          // `def f[T: AnyType](x: T)` or the variadic `*Ts: AnyType` in
+          // `def g[*Ts: AnyType]()`. The compiler parses these as named
+          // parameters (ParsedArgument: `name ':' type`), never as a
+          // `type: type` expression. Convention words (`mut: Bool`) are
+          // handled by the alternatives above: they lex as keywords.
+          $.constrained_parameter,
           seq(
             $.type,
             optional(seq('=', field('default', $._type_parameter_default))),
-            repeat($.where_clause),
           ),
         )),
         optional(','),
@@ -564,7 +796,19 @@ module.exports = grammar({
     // instantiations and call chains like `Target[x].options()`), or a bare
     // convention keyword such as `mut` referencing an origin parameter.
     _type_parameter_default: ($) =>
-      choice($.expression, alias(choice('mut', 'out'), $.identifier)),
+      choice($.expression, alias(choice(...SOFT_CONVENTIONS), $.identifier)),
+
+    // A named parameter with a constraint in a `[...]` parameter list,
+    // e.g. the `T: AnyType` in `def f[T: AnyType](x: T)` or the `*Ts: AnyType`
+    // in `def g[*Ts: AnyType]()`. (Bare `*Ts` without a constraint parses as
+    // a `list_splat` expression instead.)
+    constrained_parameter: ($) => seq(
+      optional('*'),
+      field('name', $.identifier),
+      ':',
+      field('type', $.type),
+      optional(seq('=', field('default', $._type_parameter_default))),
+    ),
 
     // The `//` marker separating infer-only parameters from explicit ones.
     infer_separator: (_) => '//',
@@ -573,9 +817,26 @@ module.exports = grammar({
       'trait',
       field('name', $.identifier),
       field('type_parameters', optional($.type_parameter)),
-      field('supertraits', optional(alias($.superclass_list, $.trait_list))),
+      field('supertraits', optional($.trait_list)),
+      repeat($.where_clause),
       ':',
       field('body', seq($._indent, $.block)),
+    ),
+
+    // A supertrait list. Entries are a plain name, a dotted path
+    // (`std.traits.Deinitable`) or a parametric trait (`Iterator[T]`), each
+    // optionally carrying trailing `where` constraints — the same shape as a
+    // struct's conformance list.
+    trait_list: ($) => seq(
+      '(',
+      optional(commaSep1(seq(
+        // A callable type may stand as a supertrait, e.g.
+        //   trait DefinesClosure(def(z: Int) -> Int):
+        choice($.expression, $.function_type),
+        repeat($.where_clause),
+      ))),
+      optional(','),
+      ')',
     ),
 
     parenthesized_list_splat: ($) => prec(PREC.parenthesized_list_splat, seq(
@@ -596,6 +857,10 @@ module.exports = grammar({
           $.dictionary_splat,
           alias($.parenthesized_list_splat, $.parenthesized_expression),
           $.keyword_argument,
+          // `var`/`ref` are prefix operators binding a single subexpression
+          // (ParserExprs kVarPat/kRefPat), e.g. the argument in
+          // `SMemArray[UInt128, stages](ref smem.clc_response)`.
+          $.binding_pattern,
         ),
       )),
       optional(','),
@@ -606,7 +871,7 @@ module.exports = grammar({
       '[',
       optional(commaSep1(
         choice(
-          seq(optional('inferred'), $.expression),
+          seq($.expression),
           $.list_splat,
           $.dictionary_splat,
           alias($.parenthesized_list_splat, $.parenthesized_expression),
@@ -625,140 +890,20 @@ module.exports = grammar({
         $.class_definition,
         $.function_definition,
         $.trait_definition,
+        $.enum_definition,
         // A decorated comptime alias, e.g.
         //   @deprecated(use=ImplicitlyDeletable)
         //   comptime X = ImplicitlyDeletable
         seq($.assignment, $._newline),
-        seq($.comptime_declaration, $._newline),
+        seq($.parameterized_alias_statement, $._newline),
+        seq($.type_alias_statement, $._newline),
+        // A decorated import, e.g.
+        //   @__doc_inline
+        //   from .src import InlinedStruct
+        seq($.import_statement, $._newline),
+        seq($.import_from_statement, $._newline),
       )),
     ),
-
-    if_statement: ($) =>
-      seq(
-        'if',
-        field('condition', $.expression),
-        ':',
-        field('consequence', $._suite),
-        repeat(field('alternative', $.elif_clause)),
-        optional(field('alternative', $.else_clause)),
-      ),
-
-    elif_clause: ($) =>
-      seq(
-        'elif',
-        field('condition', $.expression),
-        ':',
-        field('consequence', $._suite),
-      ),
-
-    else_clause: ($) => seq('else', ':', field('body', $._suite)),
-
-    match_statement: ($) =>
-      seq(
-        'match',
-        commaSep1(field('subject', $.expression)),
-        optional(','),
-        ':',
-        field('body', alias($._match_block, $.block)),
-      ),
-
-    _match_block: ($) =>
-      choice(
-        seq($._indent, repeat(field('alternative', $.case_clause)), $._dedent),
-        $._newline,
-      ),
-
-    case_clause: ($) =>
-      seq(
-        'case',
-        commaSep1($.case_pattern),
-        optional(','),
-        optional(field('guard', $.if_clause)),
-        ':',
-        field('consequence', $._suite),
-      ),
-
-    for_statement: ($) =>
-      seq(
-        optional('async'),
-        'for',
-        // The loop variable may carry a convention, e.g. `for var arg in ...`
-        // or `for ref item in ...`.
-        optional($.argument_convention),
-        field('left', $._left_hand_side),
-        'in',
-        field('right', $._expressions),
-        ':',
-        field('body', $._suite),
-        field('alternative', optional($.else_clause)),
-      ),
-
-    while_statement: ($) =>
-      seq(
-        'while',
-        field('condition', $.expression),
-        ':',
-        field('body', $._suite),
-        optional(field('alternative', $.else_clause)),
-      ),
-
-    try_statement: ($) =>
-      seq(
-        'try',
-        ':',
-        field('body', $._suite),
-        choice(
-          seq(
-            repeat1($.except_clause),
-            optional($.else_clause),
-            optional($.finally_clause),
-          ),
-          seq(
-            repeat1($.except_group_clause),
-            optional($.else_clause),
-            optional($.finally_clause),
-          ),
-          $.finally_clause,
-        ),
-      ),
-
-    except_clause: ($) =>
-      seq(
-        'except',
-        optional(
-          seq($.expression, optional(seq(choice('as', ','), $.expression))),
-        ),
-        ':',
-        $._suite,
-      ),
-
-    except_group_clause: ($) =>
-      seq(
-        'except*',
-        seq($.expression, optional(seq('as', $.expression))),
-        ':',
-        $._suite,
-      ),
-
-    finally_clause: ($) => seq('finally', ':', $._suite),
-
-    with_statement: ($) =>
-      seq(
-        optional('async'),
-        'with',
-        $.with_clause,
-        ':',
-        field('body', $._suite),
-      ),
-
-    with_clause: ($) =>
-      choice(
-        seq(commaSep1($.with_item), optional(',')),
-        seq('(', commaSep1($.with_item), optional(','), ')'),
-      ),
-
-    with_item: ($) => prec.dynamic(1, seq(field('value', $.expression))),
-
 
     decorator: ($) => seq('@', $.expression, $._newline),
 
@@ -779,7 +924,25 @@ module.exports = grammar({
         ),
       ),
 
-    dotted_name: ($) => prec(1, sep1($.identifier, '.')),
+    // A dotted name, e.g. `a.b.c` in an import or `Optional.None` in a case
+    // pattern. As with `attribute`, keywords are accepted as member names
+    // after a dot (`Optional.None`, `Token.`match``).
+    dotted_name: ($) =>
+      prec(
+        1,
+        seq(
+          $.identifier,
+          repeat(
+            seq(
+              '.',
+              choice(
+                $.identifier,
+                alias(choice(...HARD_KEYWORDS, ...SOFT_KEYWORDS), $.identifier),
+              ),
+            ),
+          ),
+        ),
+      ),
 
     // Match cases
 
@@ -788,7 +951,6 @@ module.exports = grammar({
         1,
         choice(
           alias($._as_pattern, $.as_pattern),
-          $.keyword_pattern,
           $._simple_pattern,
         ),
       ),
@@ -802,7 +964,7 @@ module.exports = grammar({
           $.union_pattern,
           alias($._list_pattern, $.list_pattern),
           alias($._tuple_pattern, $.tuple_pattern),
-          $.dict_pattern,
+          $.struct_pattern,
           $.string,
           $.concatenated_string,
           $.true,
@@ -811,9 +973,46 @@ module.exports = grammar({
           seq(optional('-'), choice($.integer, $.float)),
           $.complex_pattern,
           $.dotted_name,
+          // An inferred enum case, e.g. the `.red` in `case .red:` (the
+          // enum type is taken from the match subject).
+          $.inferred_attribute,
+          alias($._case_binding_pattern, $.binding_pattern),
           '_',
         ),
       ),
+
+    // A binding that declares how the matched value is captured, e.g.
+    // `case var x:` (a copy) or `case .Some(ref x):` (a reference). The
+    // compiler accepts, but warns about, nested spellings like `var ref x`.
+    _case_binding_pattern: ($) =>
+      seq(
+        choice('var', 'ref'),
+        choice($.identifier, alias($._case_binding_pattern, $.binding_pattern)),
+      ),
+
+    // A pattern comparing the subject against an arbitrary expression's
+    // value, e.g. `case == expected:` or `case == (expected + 1):`, and the
+    // type patterns of a `comptime match T:` (`case == Int:`). Precedence
+    // keeps a trailing `if` for the case guard rather than a conditional
+    // expression.
+    //
+    // This is deliberately not part of `_simple_pattern`: it is accepted at
+    // the top of a `case` clause or `case` condition and as a tuple or list
+    // element, but not as a class-pattern argument (`Point(== x)`). Making
+    // `==` a valid token at every pattern position lets the parse table's
+    // `function_type` states no longer merge, nearly doubling the table
+    // (28k -> 48k states); the positions above cover every spelling the
+    // compiler's own tests use.
+    equality_pattern: ($) => prec.right(1, seq(
+      '==',
+      $.expression,
+      repeat(seq($.equality_alternative_operator, $.expression)),
+    )),
+
+    // Keep `| ==` distinct from a bitwise-or expression on the equality's
+    // right hand side. This preserves `case == x | 1` as well as alternatives
+    // such as `case == ErrNo.EPERM | == ErrNo.EACCES` in std.io.error.
+    equality_alternative_operator: (_) => token(/\|(?:[ \t\r\n]|#[^\r\n]*[\r\n])*==/),
 
     _as_pattern: ($) => seq($.case_pattern, 'as', $.identifier),
 
@@ -823,36 +1022,46 @@ module.exports = grammar({
       ),
 
     _list_pattern: ($) =>
-      seq('[', optional(seq(commaSep1($.case_pattern), optional(','))), ']'),
+      seq('[', optional(seq(commaSep1(choice($.case_pattern, $.equality_pattern)), optional(','))), ']'),
 
     _tuple_pattern: ($) =>
-      seq('(', optional(seq(commaSep1($.case_pattern), optional(','))), ')'),
+      seq('(', optional(seq(commaSep1(choice($.case_pattern, $.equality_pattern)), optional(','))), ')'),
 
-    dict_pattern: ($) =>
+    // An initializer-list pattern, e.g. `case {}:` or `case {1, offset=2}:`,
+    // matching a struct against the arguments of one of its constructors.
+    struct_pattern: ($) =>
       seq(
         '{',
         optional(
           seq(
-            commaSep1(choice($._key_value_pattern, $.splat_pattern)),
+            commaSep1(choice($.case_pattern, $.keyword_pattern)),
             optional(','),
           ),
         ),
         '}',
       ),
 
-    _key_value_pattern: ($) =>
-      seq(field('key', $._simple_pattern), ':', field('value', $.case_pattern)),
-
-    keyword_pattern: ($) => seq($.identifier, '=', $._simple_pattern),
+    // A field pattern inside a class or initializer-list pattern, e.g. the
+    // `x=0` and `y=var y` in `case Point(x=0, y=var y):`.
+    keyword_pattern: ($) =>
+      seq(field('name', $.identifier), '=', field('value', $.case_pattern)),
 
     splat_pattern: ($) =>
       prec(1, seq(choice('*', '**'), choice($.identifier, '_'))),
 
+    // A struct or enum-case pattern with arguments, e.g.
+    // `case Point(x=0, y=y):`, `case Optional.Some(ref x):` or the inferred
+    // `case .Some(x):`.
     class_pattern: ($) =>
       seq(
-        $.dotted_name,
+        choice($.dotted_name, $.inferred_attribute),
         '(',
-        optional(seq(commaSep1($.case_pattern), optional(','))),
+        optional(
+          seq(
+            commaSep1(choice($.case_pattern, $.keyword_pattern)),
+            optional(','),
+          ),
+        ),
         ')',
       ),
 
@@ -878,6 +1087,9 @@ module.exports = grammar({
         $.self_parameter,
         $.identifier,
         $.typed_parameter,
+        // An untyped parameter carrying a convention, e.g. `mut count` or
+        // `var **list` (diagnosed later by the compiler, but valid syntax).
+        $.convention_parameter,
         $.default_parameter,
         $.typed_default_parameter,
         $.list_splat_pattern,
@@ -887,20 +1099,31 @@ module.exports = grammar({
         $.dictionary_splat_pattern,
       ),
 
+    // Soft keywords remain valid binding names in assignment targets, e.g.
+    // `mut = 5` or `var where: Int`. The keyword tokens must be accepted
+    // explicitly: the lexer only demotes a keyword to the word token when no
+    // active GLR branch accepts the keyword token, and the
+    // `primary_expression` alias below keeps the keyword valid whenever an
+    // expression may start, which includes every statement start.
     pattern: ($) =>
       choice(
         $.identifier,
-        $.keyword_identifier,
+        alias(choice(...SOFT_KEYWORDS), $.identifier),
         $.subscript,
         $.attribute,
         $.list_splat_pattern,
         $.tuple_pattern,
         $.list_pattern,
-        $.convention_pattern,
+        $.binding_pattern,
       ),
 
-    convention_pattern: ($) =>
-      seq($.argument_convention, field('name', $.identifier)),
+    // A binding declaration inside a destructuring pattern, e.g. the second
+    // element of `_, var r = udivmod_unchecked(...)`, the `(var left),
+    // (var right)` of a tuple destructuring, or `for var i, var x in ...`.
+    // Dynamic precedence keeps a leading `var`/`ref` attached to the
+    // enclosing `assignment` or `for_statement` instead.
+    binding_pattern: ($) =>
+      prec.dynamic(-1, seq(choice('var', 'ref'), $.pattern)),
 
     tuple_pattern: ($) => seq('(', optional($._patterns), ')'),
 
@@ -910,31 +1133,26 @@ module.exports = grammar({
     // e.g. `ref[origin]` or `ref[origin, address_space]`.
     _ref_convention: ($) =>
       prec(1, seq('ref', '[', commaSep1($.expression), optional(','), ']')),
+
+    // Argument conventions. `imm` is the implicit default; `read` is a
+    // deprecated synonym of `imm` (still diagnosed by the compiler, parsed
+    // here for graceful recovery). `borrowed`, `inout` and `owned` were
+    // removed and are no longer parsed.
     argument_convention: ($) =>
       choice(
-        'borrowed',
         'imm',
-        'inout',
-        'owned',
-        'out',
-        'read',
         'mut',
+        'out',
         'var',
         'deinit',
+        'read',
         'ref',
         $._ref_convention,
       ),
 
-    unified_clause: ($) =>
-      seq(
-        'unified',
-        '{',
-        commaSep1(seq($.argument_convention, $.identifier)),
-        optional(','),
-        '}',
-      ),
+    where_clause: ($) => prec.right(seq('where', $.expression, optional($.constraint_message))),
 
-    where_clause: ($) => seq('where', $.expression),
+    constraint_message: ($) => seq('else', $.expression),
 
     self_parameter: ($) =>
       prec.right(seq(
@@ -942,6 +1160,19 @@ module.exports = grammar({
         SELF,
         optional(seq(':', field('type', $.type))),
       )),
+
+    convention_parameter: ($) =>
+      prec(
+        PREC.typed_parameter,
+        seq(
+          $.argument_convention,
+          choice(
+            $.identifier,
+            $.list_splat_pattern,
+            $.dictionary_splat_pattern,
+          ),
+        ),
+      ),
 
     typed_parameter: ($) =>
       prec(
@@ -983,13 +1214,13 @@ module.exports = grammar({
     list_splat_pattern: ($) =>
       seq(
         '*',
-        choice($.identifier, $.keyword_identifier, $.subscript, $.attribute),
+        choice($.identifier, $.subscript, $.attribute),
       ),
 
     dictionary_splat_pattern: ($) =>
       seq(
         '**',
-        choice($.identifier, $.keyword_identifier, $.subscript, $.attribute),
+        choice($.identifier, $.subscript, $.attribute),
       ),
 
     // Extended patterns (patterns allowed in match statement are far more flexible than simple patterns though still a subset of "expression")
@@ -1025,7 +1256,12 @@ module.exports = grammar({
         $.await,
         $.binary_operator,
         $.identifier,
-        $.keyword_identifier,
+        // Soft keywords are not reserved, so each also reads as an ordinary
+        // identifier in expression position, e.g. `f(mut)`, `x = capturing`.
+        // Keyword extraction makes the keyword token win over the word rule,
+        // so an explicit alternative is required here (and wherever a soft
+        // keyword may appear as a name).
+        alias(choice(...SOFT_KEYWORDS), $.identifier),
         $.string,
         $.concatenated_string,
         $.integer,
@@ -1033,9 +1269,11 @@ module.exports = grammar({
         $.true,
         $.false,
         $.none,
+        $.self_type,
         $.unary_operator,
         $.transfer_expression,
         $.attribute,
+        $.inferred_attribute,
         choice(prec.dynamic(-1, $.subscript), prec.dynamic(1, $.call)),
         $.list,
         $.list_comprehension,
@@ -1048,8 +1286,7 @@ module.exports = grammar({
         $.parenthesized_expression,
         $.generator_expression,
         $.ellipsis,
-        alias($.list_splat_pattern, $.list_splat),
-        $.mlir_type,
+        $.list_splat,
         $.comptime_expression,
       ),
 
@@ -1160,74 +1397,60 @@ module.exports = grammar({
         ),
       ),
 
-    lambda: ($) => prec(PREC.lambda, seq(
-      'lambda',
-      field('type_parameters', optional($.type_parameter)),
-      field('parameters', optional(choice(
-        prec.dynamic(1, $.parameters),
-        prec.dynamic(-1, $.lambda_parameters),
-      ))),
-      optional($._function_effects),
-      optional($.result_convention),
-      optional(seq(
-        '->',
-        optional($._ref_convention),
-        field('return_type', $.type),
-      )),
-      ':',
-      field('body', $.expression),
-    )),
+    // A lambda expression with typed, parenthesized parameters, e.g.
+    //   lambda (x: Int) -> Int: x + 1
+    //   lambda: 42
+    // optionally with compile-time parameters, effects, a capture list and a
+    // result type, mirroring a nested def's signature:
+    //   lambda (x: Int) raises {mut count} -> Int: f(x, count)
+    lambda: ($) =>
+      prec(
+        PREC.lambda,
+        seq(
+          'lambda',
+          field('parameters', optional($.type_parameter)),
+          optional($.parameters),
+          optional($._function_effects),
+          optional($.capture_list),
+          optional(seq('->', optional($._ref_convention), field('return_type', $.type))),
+          ':',
+          field('body', $.expression),
+        ),
+      ),
 
     lambda_within_for_in_clause: ($) =>
-      seq(
-        'lambda',
-        field('type_parameters', optional($.type_parameter)),
-        field('parameters', optional(choice(
-          prec.dynamic(1, $.parameters),
-          prec.dynamic(-1, $.lambda_parameters),
-        ))),
-        optional($._function_effects),
-        optional($.result_convention),
-        optional(seq(
-          '->',
-          optional($._ref_convention),
-          field('return_type', $.type),
-        )),
-        ':',
-        field('body', $._expression_within_for_in_clause),
+      prec(
+        PREC.lambda,
+        seq(
+          'lambda',
+          field('parameters', optional($.type_parameter)),
+          optional($.parameters),
+          optional($._function_effects),
+          optional($.capture_list),
+          optional(seq('->', optional($._ref_convention), field('return_type', $.type))),
+          ':',
+          field('body', $._expression_within_for_in_clause),
+        ),
       ),
 
     assignment: ($) =>
       seq(
+        optional(choice('var', 'comptime', 'ref')),
         field('left', $._left_hand_side),
         choice(
           seq('=', field('right', $._right_hand_side)),
-          seq(':', field('type', $.type), optional($.where_clause)),
+          seq(':', field('type', $.type)),
           seq(
             ':',
             field('type', $.type),
-            optional($.where_clause),
+            // Trailing constraints on a `comptime` alias, e.g.
+            //   comptime It: Iterator where conforms_to(Self.T, Movable) = X
+            repeat($.where_clause),
             '=',
             field('right', $._right_hand_side),
           ),
         ),
       ),
-
-    variable_declaration: ($) => prec.dynamic(2, seq(
-      'var',
-      field('left', $._left_hand_side),
-      choice(
-        seq('=', field('right', $._right_hand_side)),
-        seq(':', field('type', $.type), optional($.where_clause)),
-        seq(
-          ':',
-          field('type', $.type),
-          optional($.where_clause),
-          '=',
-          field('right', $._right_hand_side),
-        ),
-      ),
-    )),
 
     augmented_assignment: ($) =>
       seq(
@@ -1273,8 +1496,15 @@ module.exports = grammar({
         $.augmented_assignment,
         $.pattern_list,
         $.yield,
-        // A callable type as the value, e.g. `comptime F = def() -> None`.
+        // A callable type as the value, e.g. `comptime F = def() -> None`, the
+        // parenthesized `comptime F = (def[n: Int](x: Int) -> None)`, or an
+        // intersection ending in one, e.g.
+        // `comptime RowBody = ImplicitlyCopyable & RegisterPassable & (
+        //      def[_p: ContextParams](Coord, mut Context[_p]) -> None
+        //  )`.
         $.function_type,
+        alias($.parenthesized_function_type, $.parenthesized_expression),
+        $.intersection_type,
       ),
 
     yield: ($) =>
@@ -1294,20 +1524,28 @@ module.exports = grammar({
           choice(
             field('attribute', choice(
               $.identifier,
-              'var',
-              'comptime',
-              'ref',
-              'read',
-              'mut',
-              'out',
-              'deinit',
-              'unified',
-              'where',
+              alias(choice(...HARD_KEYWORDS, ...SOFT_KEYWORDS), $.identifier),
             )),
-            // A backtick-quoted MLIR member, e.g. the `pop.cast` in
-            // ``__mlir_op.`pop.cast` ``.
-            field('attribute', $.mlir_fragment),
+            // A backtick-quoted raw identifier (lexed as a string) may name a
+            // member, e.g. the `pop.cast` in ``__mlir_op.`pop.cast` ``.
+            field('attribute', $.string),
           ),
+        ),
+      ),
+
+    // A contextually inferred member reference, e.g. `.red` in
+    // `takes_color(.red)` or `.hsb_to_rgb(120, 100, 50)`. The base type is
+    // inferred from context; postfix operations (calls, subscripts, further
+    // attribute chains) apply as usual.
+    inferred_attribute: ($) =>
+      prec(
+        PREC.call,
+        seq(
+          '.',
+          field('attribute', choice(
+            $.identifier,
+            alias(choice(...HARD_KEYWORDS, ...SOFT_KEYWORDS), $.identifier),
+          )),
         ),
       ),
 
@@ -1326,11 +1564,13 @@ module.exports = grammar({
               $.keyword_argument,
               // A keyword argument whose value is a slice, e.g. `x[byte=1:n]`.
               alias($.slice_keyword_argument, $.keyword_argument),
-              // A callable type argument, e.g. `Variant[def() -> Path]`.
+              // A callable type argument, e.g. `Variant[def() -> Path]` or
+              // `Some[ImplicitlyCopyable & (def() raises)]`.
               $.function_type,
+              $.intersection_type,
               // A bare convention keyword used as a parameter argument, e.g.
               // the `mut` in `unsafe_mut_cast[mut]`.
-              alias(choice('mut', 'out'), $.identifier),
+              alias(choice(...SOFT_CONVENTIONS), $.identifier),
             ))),
             optional(','),
           )),
@@ -1358,128 +1598,139 @@ module.exports = grammar({
         ),
       ),
 
+    // A type expression. Mojo spells types with the expression grammar: a
+    // parametric instantiation is a `subscript` (`List[Int]`), a qualified name
+    // an `attribute` (`Self.T`), a specialization-and-call a `call`
+    // (`get_device_spec[0]()`), a union a `binary_operator` (`Int | None`), a
+    // variadic a `list_splat` (`*Ts`), and parameter arithmetic an ordinary
+    // `binary_operator` (`size_of[T]() * 2`). So `type` adds only the forms
+    // that have no expression spelling. Re-deriving those constructs as
+    // type-only rules is what used to double the parse table and make an
+    // `intersection_type` unusable in value position.
     type: ($) => choice(
-      prec(1, $.expression),
-      $.generator_type,
-      $.splat_type,
-      $.generic_type,
-      $.called_type,
-      $.union_type,
+      $.expression,
       $.intersection_type,
-      $.constrained_type,
-      $.member_type,
       $.function_type,
-    ),
-    generator_type: ($) => seq(
-      '__generator_type',
-      $.type_parameter,
-      field('return_type', $.type),
+      $.generator_type,
     ),
 
-    // A parametric instantiation that is immediately called, used in type
-    // position, e.g. `Device[get_device_spec[0]()]`. The generic-type reading
-    // would otherwise consume `Name[...]` and strand the trailing `()`. A
-    // trailing member-call chain (`get_device_spec[0]()._mlir_target()`) and a
-    // dotted parametric base (`TypeList.splat[...]()`) are also supported.
-    called_type: ($) => prec.right(PREC.call, seq(
-      choice(
-        $.generic_type,
-        seq($.member_type, optional($.type_parameter)),
-      ),
-      $.argument_list,
-      repeat(seq('.', $.identifier, optional($.type_parameter), optional($.argument_list))),
-    )),
     // A callable type literal, e.g. `def(Int) raises -> Bool` or
     // `def() capturing -> Path`, usable anywhere a type is expected.
-    function_type: ($) => prec.right(seq(
+    // prec.right(1) lets a completed callable type reduce before a `:`
+    // that belongs to the enclosing rule (e.g. the function-definition colon in
+    // `def f() -> def() -> None:`) rather than being read as the start of a
+    // constrained_type operand.
+    function_type: ($) => prec.right(1, seq(
+      optional(choice('async', '__async')),
       'def',
       // A callable type may carry a compile-time parameter clause before its
       // value parameters, e.g. `def[width: Int, alignment: Int = 1](Coord)`.
       field('type_parameters', optional($.type_parameter)),
-      // A callable type's parameters are types (optionally named or variadic),
-      // e.g. `def(Int, OpaquePointer[X]) -> None`, and may carry an argument
-      // convention, e.g. `def(mut Bencher, T)`.
+      // A callable type's parameters are types, optionally named, e.g.
+      // `def(Int, OpaquePointer[X])` or `def(x: Int) -> None`, and may carry
+      // an argument convention, e.g. `def(mut Bencher, T)`. The named form
+      // takes precedence over reading `x: T` as a constrained type.
       '(',
       optional(seq(
         commaSep1(choice(
+          // Positional/keyword/inferred separators, e.g. the `/` in
+          // `def(Int, Int, /) thin -> Int`.
+          $.infer_separator,
+          $.keyword_separator,
+          $.positional_separator,
           seq(
             optional($.argument_convention),
-            field('parameter', $.type),
+            choice(
+              prec.dynamic(
+                1,
+                seq(
+                  field('name', $.identifier),
+                  ':',
+                  field('parameter', $.type),
+                ),
+              ),
+              // A named variadic parameter, e.g. the `* args: * PyArgs` and
+              // `var ** kwargs: PythonObject` in
+              // `def(* args: * PyArgs, var ** kwargs: PythonObject) raises`.
+              $.variadic_type_parameter,
+              field('parameter', $.type),
+            ),
           ),
-          $.positional_separator,
-          $.keyword_separator,
         )),
         optional(','),
       )),
       ')',
       optional($._function_effects),
-      optional($.result_convention),
+      // A capture-origin set, e.g. `def() capturing[_] -> None`.
+      optional($.origin_set),
       optional(seq(
         '->',
         optional($._ref_convention),
-        field('return_type', alias($.function_return_type_body, $.type)),
+        field('return_type', $.type),
       )),
+      repeat($.where_clause),
     )),
-    // A callable return type cannot use the `T: U` constrained-type spelling;
-    // excluding it prevents an enclosing declaration's body colon from being
-    // swallowed by a nested `def(...) -> T` type.
-    function_return_type_body: ($) => choice(
-      prec(1, $.expression),
-      $.generator_type,
-      $.splat_type,
-      $.generic_type,
-      $.called_type,
-      $.union_type,
-      $.intersection_type,
-      $.member_type,
-      $.function_type,
-    ),
-    splat_type: ($) => prec.right(1, seq(
+
+    // A generator type literal, e.g. `__generator_type[Int]` — the type of a
+    // `yield`-producing function, parameterized by its element types.
+    generator_type: ($) => prec.right(1, seq(
+      '__generator_type',
+      field('type_parameters', optional($.type_parameter)),
+      field('body', $.type),
+    )),
+
+    variadic_type_parameter: ($) => prec.dynamic(2, seq(
       choice('*', '**'),
-      choice(
-        $.identifier,
-        $.attribute,
-        $.subscript,
-        $.generic_type,
-        $.member_type,
-        $.called_type,
-      ),
+      field('name', $.identifier),
+      ':',
+      field('parameter', $.type),
     )),
-    generic_type: ($) => prec.dynamic(1, seq(
-      choice(
-        $.identifier,
-        alias('type', $.identifier),
-      ),
-      $.type_parameter,
-    )),
-    union_type: ($) => prec.left(seq($.type, '|', $.type)),
+
     // The `&` intersection/conjunction type operator combining trait/types with
     // a callable type, e.g. `Copyable & RegisterPassable & def() -> None`. A
     // trailing `function_type` is required, so a plain `A & B` of identifiers
     // still parses as a `binary_operator`; only the presence of a `def` operand
     // selects the intersection reading.
+    // The callable operand may sit last, e.g.
+    // `Some[ImplicitlyCopyable & (def() raises)]`, or — when parenthesized —
+    // first, e.g.
+    // `closure_type: (def() -> None) & DevicePassable & ImplicitlyCopyable`.
+    // A bare `def` only ever leads when it is the whole chain, since
+    // `def() -> A & B` reads `A & B` as the result type.
     intersection_type: ($) =>
-      prec.left(PREC.bitwise_and, seq(
-        $._intersection_operand,
-        repeat(seq('&', $._intersection_operand)),
-        '&',
-        choice(
-          $.function_type,
-          seq('(', $.function_type, ')'),
+      prec.left(PREC.bitwise_and, choice(
+        // The trait bounds are an ordinary `&` expression — `A & B & C` is a
+        // `binary_operator` until a callable operand turns up — so the chain
+        // shares the expression grammar instead of re-deriving it.
+        seq(
+          field('left', $.primary_expression),
+          '&',
+          field('right', $._callable_type_operand),
+        ),
+        seq(
+          alias($.parenthesized_function_type, $.parenthesized_expression),
+          repeat1(seq('&', $.primary_expression)),
         ),
       )),
 
-    _intersection_operand: ($) => choice($.identifier, $.generic_type),
-    constrained_type: ($) => prec.right(seq($.type, ':', $.type)),
-    member_type: ($) => seq($.type, '.', $.identifier),
+    // A callable type, bare or parenthesized.
+    _callable_type_operand: ($) => choice(
+      $.function_type,
+      alias($.parenthesized_function_type, $.parenthesized_expression),
+    ),
+    parenthesized_function_type: ($) => seq('(', $.function_type, ')'),
+
+    // The `Self` type, referring to the enclosing struct/trait/extension.
+    self_type: (_) => 'Self',
 
     // A subscript keyword argument whose value is a slice, e.g. `x[byte=1:n]`.
+    // The name may be a convention soft keyword, e.g. the `mut` in
+    // `Origin[mut=True]`.
     slice_keyword_argument: ($) =>
       seq(
         field('name', choice(
           $.identifier,
-          $.keyword_identifier,
-          alias(choice('mut', 'out'), $.identifier),
+          alias(choice(...SOFT_CONVENTIONS), $.identifier),
         )),
         '=',
         field('value', $.slice),
@@ -1489,54 +1740,20 @@ module.exports = grammar({
       seq(
         field('name', choice(
           $.identifier,
-          $.keyword_identifier,
           // Argument-convention soft keywords used as parameter names, e.g.
           // the `mut` in `Origin[mut=True]`.
-          alias(choice('mut', 'out'), $.identifier),
+          alias(choice(...SOFT_CONVENTIONS), $.identifier),
+          // A backtick-quoted raw identifier (lexed as a string), e.g. the
+          // ``llvm.target_cpu`` in ``@__llvm_metadata(`llvm.target_cpu`=X)``.
+          $.string,
         )),
         '=',
-        field('value', choice(
-          $.expression,
-          $.function_type,
-          // A convention keyword used as the argument value, e.g. `mut=mut`.
-          alias(choice('mut', 'out'), $.identifier),
-        )),
+        // The value may be a callable type, e.g. the `_type=` parameter in
+        // ``__mlir_op.`co.resume`[_type=def(AnyCoroutine) thin -> None](h)``.
+        field('value', choice($.expression, $.function_type)),
       ),
 
     // Literals
-
-    // A backtick-quoted MLIR fragment whose interior is tokenized by the
-    // external scanner (see scanner.c) into typed identifiers, numbers and
-    // punctuation, e.g. `pop.cast`, `!co.routine`, `0:index` or
-    // `#kgen.dtype.constant<ui8> : !kgen.dtype`. This lets the interior be
-    // highlighted as MLIR rather than as an opaque string.
-    mlir_fragment: ($) =>
-      seq(
-        $._mlir_backtick,
-        repeat(choice(
-          alias($._mlir_ident, $.type),
-          alias($._mlir_number, $.integer),
-          $.mlir_punctuation,
-        )),
-        $._mlir_backtick,
-      ),
-
-    // MLIR type interop. A type is a plain dotted member
-    // (`__mlir_type.index`), a backtick-quoted MLIR type fragment
-    // (``__mlir_type.`!co.routine` ``), or a bracketed parametric type that
-    // interpolates expressions between backtick fragments
-    // (``__mlir_type[`!pop.array<`, size, `>`] ``). Backtick fragments are
-    // lexed as (string) tokens, so arbitrary MLIR syntax inside them is opaque.
-    mlir_type: ($) =>
-      prec.right(
-        seq(
-          '__mlir_type',
-          choice(
-            seq('.', choice(alias($.identifier, $.type), $.mlir_fragment)),
-            seq('[', commaSep1($.expression), optional(','), ']'),
-          ),
-        ),
-      ),
 
     list: ($) => seq('[', optional($._collection_elements), ']'),
 
@@ -1567,7 +1784,7 @@ module.exports = grammar({
 
     struct_literal_field: ($) =>
       seq(
-        field('name', choice($.identifier, $.keyword_identifier)),
+        field('name', $.identifier),
         '=',
         field('value', $.expression),
       ),
@@ -1590,7 +1807,7 @@ module.exports = grammar({
     parenthesized_expression: ($) =>
       prec(
         PREC.parenthesized_expression,
-        seq('(', choice($.expression, $.function_type, $.yield), ')'),
+        seq('(', choice($.expression, $.yield), ')'),
       ),
 
     _collection_elements: ($) =>
@@ -1609,7 +1826,6 @@ module.exports = grammar({
     for_in_clause: ($) =>
       prec.left(
         seq(
-          optional('async'),
           'for',
           optional($.argument_convention),
           field('left', $._left_hand_side),
@@ -1648,18 +1864,16 @@ module.exports = grammar({
         ),
       ),
 
+    // A t-string interpolation, e.g. the `{name}` in `t"hello {name}"`.
+    // The compiler parses exactly one expression between the braces — no
+    // format specifiers, type conversions, or self-documenting `=` (all are
+    // hard parse errors: "format specifiers are not supported in t-strings").
     interpolation: ($) =>
       seq(
         '{',
-        field('expression', $._f_expression),
-        optional('='),
-        optional(field('type_conversion', $.type_conversion)),
-        optional(field('format_specifier', $.format_specifier)),
+        field('expression', $.expression),
         '}',
       ),
-
-    _f_expression: ($) =>
-      choice($.expression, $.expression_list, $.pattern_list, $.yield),
 
     escape_sequence: (_) =>
       token.immediate(
@@ -1674,26 +1888,12 @@ module.exports = grammar({
               /\d{1,3}/,
               /\r?\n/,
               /['"abfrntv\\]/,
-              /N\{[^}]+\}/,
             ),
           ),
         ),
       ),
 
     _not_escape_sequence: (_) => token.immediate('\\'),
-
-    format_specifier: ($) =>
-      seq(
-        ':',
-        repeat(
-          choice(
-            token(prec(1, /[^{}\n]+/)),
-            alias($.interpolation, $.format_expression),
-          ),
-        ),
-      ),
-
-    type_conversion: (_) => /![a-z]/,
 
     integer: (_) =>
       token(
@@ -1712,7 +1912,7 @@ module.exports = grammar({
       ),
 
     float: (_) => {
-      const digits = repeat1(/[0-9]+_?/);
+      const digits = repeat1(/[0-9]+_*/);
       const exponent = seq(/[eE][\+-]?/, digits);
 
       return token(
@@ -1727,30 +1927,13 @@ module.exports = grammar({
       );
     },
 
-    identifier: (_) => token(choice(
-      /[_\p{XID_Start}][_\p{XID_Continue}]*/,
-      seq('`', /[^`\r\n]+/, '`'),
-    )),
-
-    keyword_identifier: ($) =>
-      choice(
-        prec(
-          -3,
-          alias(choice('print', 'exec', 'async', 'await'), $.identifier),
-        ),
-        // Convention keywords may still be ordinary names or values.
-        prec(-3, alias(choice(
-          'imm', 'mut', 'var', 'out', 'owned', 'borrowed', 'read', 'deinit', 'ref',
-          'capturing', 'escaping', 'thin',
-        ), $.identifier)),
-        alias(choice('type', 'match'), $.identifier),
-      ),
+    identifier: (_) => /[_\p{XID_Start}][_\p{XID_Continue}]*/,
 
     true: (_) => 'True',
     false: (_) => 'False',
     none: (_) => 'None',
 
-    await: ($) => prec(PREC.unary, seq('await', $.primary_expression)),
+    await: ($) => prec(PREC.unary, seq(choice('await', '__await'), $.primary_expression)),
 
     comment: (_) => token(seq('#', /.*/)),
 
@@ -1779,7 +1962,6 @@ function commaSep1(rule) {
  * Creates a rule to match one or more occurrences of `rule` separated by `sep`
  *
  * @param {RuleOrLiteral} rule
- *
  * @param {RuleOrLiteral} separator
  *
  * @returns {SeqRule}

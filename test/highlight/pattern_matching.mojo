@@ -28,7 +28,7 @@ match command.split():
     case ["go", direction]: pass
     case ["drop", *objects]: pass
     case _:
-        print(f"Sorry, I couldn't understand {command!r}")
+        print(t"Sorry, I couldn't understand {command}")
 
 match command.split():
 # ^ keyword
@@ -39,16 +39,72 @@ match command.split():
     # ^ keyword
         pass
 
-match = 2
+where = 2
 #   ^ variable
-match, a = 2, 3
+where, a = 2, 3
 #   ^ variable
-match: int = secret
-#   ^ variable
-x, match: str = 2, "hey, what's up?"
+total: Int = secret
+#  ^ variable
+x, where: str = 2, "hey, what's up?"
 # <- variable
 #   ^ variable
 
-if match := re.fullmatch(r"(-)?(\d+:)?\d?\d:\d\d(\.\d*)?", time, flags=re.ASCII):
-    # ^ variable
-    return match
+if result := re.fullmatch(r"(-)?(\d+:)?\d?\d:\d\d(\.\d*)?", time, flags=re.ASCII):
+    #  ^ variable
+    return result
+
+__match legacy:
+# ^ keyword
+    case _:
+        pass
+
+match color:
+# ^ keyword
+    case .red:
+    #     ^ constructor
+        pass
+    case Color.green:
+        pass
+    case .rgb(var r, _, _):
+    #     ^ constructor
+    #         ^ keyword
+        pass
+    case == expected:
+    #    ^ operator
+        pass
+    case Point(x=0, y=var y):
+    #          ^ property
+        pass
+
+if case .Some(ref value) = maybe:
+# <- keyword
+#  ^ keyword
+#        ^ constructor
+#             ^ keyword
+    pass
+elif case .None = maybe:
+# <- keyword
+#    ^ keyword
+    pass
+
+while case .Some(item) = it.next():
+# <- keyword
+#     ^ keyword
+    pass
+
+__enum Shade:
+# <- keyword
+#      ^ type
+    case light
+    # <- keyword
+    #    ^ constructor
+    case rgb(Int, Int, Int)
+    #    ^ constructor
+    #        ^ type
+
+__enum Color:
+    """A color."""
+    # <- string.doc
+    case red
+    """Red."""
+    # <- string.doc

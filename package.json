@@ -16,6 +16,10 @@
     {
       "name": "Ayush Shukla",
       "email": "ayush@shuklaayu.sh"
+    },
+    {
+      "name": "Lukas Hermann",
+      "email": "1734032+lsh@users.noreply.github.com"
     }
   ],
   "main": "bindings/node",
@@ -45,7 +49,7 @@
     "eslint-config-treesitter": "1.0.2",
     "prebuildify": "^6.0.1",
     "tree-sitter": "0.25.1",
-    "tree-sitter-cli": "0.26.12"
+    "tree-sitter-cli": "0.27.2"
   },
   "peerDependencies": {
     "tree-sitter": "^0.25.1"

@@ -1,30 +1,30 @@
-(decorator) @annotation
-
 (class_definition
-  "struct" @context
-  name: (identifier) @name) @item
-
-(class_definition
-  "class" @context
-  name: (identifier) @name) @item
-
-(trait_definition
-  "trait" @context
-  name: (identifier) @name) @item
-
-(extension_definition
-  "__extension" @context
-  name: (_) @name) @item
+    ["class" "struct"] @context
+    name: (identifier) @name
+    ) @item
 
 (function_definition
-  "async"? @context
-  ["def" "fn"] @context
-  name: (identifier) @name) @item
+    "async"? @context
+    "def" @context
+    name: (_) @name) @item
 
-(mlir_region
-  "__mlir_region" @context
-  name: (identifier) @name) @item
+(trait_definition
+    "trait" @context
+    name: (identifier) @name) @item
 
-(comptime_declaration
-  "comptime" @context
-  name: (identifier) @name) @item
+(extension_definition
+    "__extension" @context
+    name: (_) @name) @item
+
+(enum_definition
+    "__enum" @context
+    name: (identifier) @name) @item
+
+(enum_case
+    "case" @context
+    name: (_) @name) @item
+
+; Compile-time constants read as top-level declarations in an outline.
+(parameterized_alias_statement
+    "comptime" @context
+    name: (identifier) @name) @item
