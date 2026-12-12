@@ -35,9 +35,8 @@ var count = 1__000
   (class_definition
     (identifier)
     (argument_list
-      (not_operator
-        (identifier))
-      (constraint_message
+      (negative_conformance
+        (identifier)
         (string
           (string_start)
           (string_content)
@@ -60,12 +59,11 @@ var count = 1__000
           (argument_list
             (identifier)
             (identifier)))
-        (constraint_message
-          (parenthesized_expression
-            (string
-              (string_start)
-              (string_content)
-              (string_end)))))
+        (parenthesized_expression
+          (string
+            (string_start)
+            (string_content)
+            (string_end))))
       (identifier))
     (block
       (pass_statement)))
@@ -83,11 +81,10 @@ var count = 1__000
       (comparison_operator
         (identifier)
         (integer))
-      (constraint_message
-        (string
-          (string_start)
-          (string_content)
-          (string_end))))
+      (string
+        (string_start)
+        (string_content)
+        (string_end)))
     (block
       (return_statement
         (identifier))))
@@ -107,12 +104,11 @@ var count = 1__000
         (comparison_operator
           (identifier)
           (integer))
-        (constraint_message
-          (parenthesized_expression
-            (string
-              (string_start)
-              (string_content)
-              (string_end)))))))
+        (parenthesized_expression
+          (string
+            (string_start)
+            (string_content)
+            (string_end))))))
   (function_definition
     (identifier)
     (parameters
@@ -127,10 +123,11 @@ var count = 1__000
         (identifier)
         (block
           (case_clause
-            (equality_pattern
-              (integer)
-              (equality_alternative_operator)
-              (integer))
+            (union_pattern
+              (equality_pattern
+                (integer))
+              (equality_pattern
+                (integer)))
             (block
               (return_statement
                 (integer))))

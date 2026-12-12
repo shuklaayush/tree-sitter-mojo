@@ -255,3 +255,128 @@ __enum Caseless:
           (self_parameter))
         (block
           (pass_statement))))))
+
+================================================================================
+Union definition
+================================================================================
+
+__union Tok(Copyable, Writable):
+    """A lexer token."""
+    case eof()
+    """The end of the input."""
+    case word(String)
+    case none
+
+__union Unit: case only()
+
+--------------------------------------------------------------------------------
+
+(module
+  (enum_definition
+    (identifier)
+    (argument_list
+      (identifier)
+      (identifier))
+    (block
+      (string
+        (string_start)
+        (string_content)
+        (string_end))
+      (enum_case
+        (identifier)
+        (enum_case_payload))
+      (string
+        (string_start)
+        (string_content)
+        (string_end))
+      (enum_case
+        (identifier)
+        (enum_case_payload
+          (type
+            (identifier))))
+      (enum_case
+        (identifier))))
+  (enum_definition
+    (identifier)
+    (block
+      (enum_case
+        (identifier)
+        (enum_case_payload)))))
+
+================================================================================
+Stabilized enum and union keywords
+================================================================================
+
+enum Level(Writable):
+    case low
+    case high
+
+union Shape(Copyable):
+    case empty()
+    case rect(Int, Int)
+
+struct Set:
+    def union(self, other: Self) -> Self:
+        return self
+
+def f(s: Set):
+    return s.union(s)
+
+--------------------------------------------------------------------------------
+
+(module
+  (enum_definition
+    (identifier)
+    (argument_list
+      (identifier))
+    (block
+      (enum_case
+        (identifier))
+      (enum_case
+        (identifier))))
+  (enum_definition
+    (identifier)
+    (argument_list
+      (identifier))
+    (block
+      (enum_case
+        (identifier)
+        (enum_case_payload))
+      (enum_case
+        (identifier)
+        (enum_case_payload
+          (type
+            (identifier))
+          (type
+            (identifier))))))
+  (class_definition
+    (identifier)
+    (block
+      (function_definition
+        (identifier)
+        (parameters
+          (self_parameter)
+          (typed_parameter
+            (identifier)
+            (type
+              (self_type))))
+        (type
+          (self_type))
+        (block
+          (return_statement
+            (identifier))))))
+  (function_definition
+    (identifier)
+    (parameters
+      (typed_parameter
+        (identifier)
+        (type
+          (identifier))))
+    (block
+      (return_statement
+        (call
+          (attribute
+            (identifier)
+            (identifier))
+          (argument_list
+            (identifier)))))))

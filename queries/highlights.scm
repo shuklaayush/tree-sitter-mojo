@@ -36,8 +36,6 @@
   name: (identifier) @type)
 (enum_definition
   name: (identifier) @type)
-(type_alias_statement
-  name: (identifier) @type)
 (parameterized_alias_statement
   name: (identifier) @type)
 
@@ -207,6 +205,8 @@
   "assert"
   "async"
   "await"
+  "__async"
+  "__await"
   "break"
   "class"
   "continue"
@@ -233,10 +233,16 @@
   "__match"
   "case"
   "where"
-  "alias"
   "comptime"
-  "__comptime_assert"
+  "enum"
+  "guard"
+  "union"
+  "__as"
   "__enum"
+  "__guard"
+  "__union"
+  "__accesses"
+  "none"
   "__extension"
   "__generator_type"
   "__mlir_region"
@@ -254,8 +260,3 @@
   "deinit"
   "read"
 ] @keyword
-
-
-(equality_alternative_operator) @operator
-
-["__async" "__await"] @keyword
